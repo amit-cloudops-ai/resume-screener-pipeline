@@ -200,6 +200,16 @@ def _process(body, message_id, clients, context):
     )
 
 
+# Sprint: X-Ray subsegments for boto3 calls (aws_xray_sdk ships in the Powertools layer).
+if __import__("os").environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+    try:
+        from aws_xray_sdk.core import patch as _xray_patch
+
+        _xray_patch(("boto3", "botocore"))
+    except ImportError:  # layer absent (local runs, unit tests)
+        pass
+
+
 def lambda_handler(event, context):
     records = event.get("Records", []) if isinstance(event, dict) else []
     if not isinstance(records, list):
@@ -212,7 +222,10 @@ def lambda_handler(event, context):
             if not isinstance(record, dict) or not isinstance(record.get("body"), str):
                 raise PermanentDocumentError("CORRUPT_FILE", "SQS record body is missing")
             _process(record["body"], message_id, clients, context)
+            logger.info(json.dumps({"event": "parse_outcome", "outcome": "parsed"}))
         except PermanentDocumentError as exc:
+            # Sprint observability: structured outcome for Log Insights (no PII).
+            logger.info(json.dumps({"event": "parse_outcome", "outcome": "failed", "code": exc.error_type}))
             try:
                 bucket, key = parse_s3_notification(record["body"])
                 job_id = key.split("/", 2)[1]
@@ -221,6 +234,7 @@ def lambda_handler(event, context):
                 logger.exception("permanent resume failure could not be recorded message_id=%s", message_id)
                 failures.append({"itemIdentifier": message_id})
         except Exception:
+            logger.info(json.dumps({"event": "parse_outcome", "outcome": "retry"}))
             logger.exception("transient resume processing failure message_id=%s", message_id)
             failures.append({"itemIdentifier": message_id})
     return {"batchItemFailures": failures}

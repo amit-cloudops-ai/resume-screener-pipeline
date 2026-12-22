@@ -1,0 +1,113 @@
+name: ci-cd
+
+# Build -> Test -> Deploy. A failing test stops the run before Deploy (deploy `needs: test`).
+# Deploy runs only for pushes to main; pull requests run Build and Test.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  API_URL: https://ikvrek1rrf.execute-api.us-east-1.amazonaws.com/v1
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: aws-actions/setup-sam@v2
+        with:
+          use-installer: true
+      - name: SAM validate + build (arm64)
+        run: |
+          sam validate --lint --template-file infra/template.yaml
+          sam build --template-file infra/template.yaml
+      - name: Zip each function package
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for dir in .aws-sam/build/*Function; do
+            (cd "$dir" && zip -qr "$GITHUB_WORKSPACE/dist/$(basename "$dir").zip" .)
+          done
+          ls -la dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lambda-packages
+          path: dist/*.zip
+          retention-days: 7
+
+  test:
+    name: Test
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements-dev.txt
+      - name: Repo, contract and unit tests
+        run: make verify
+      - name: Golden-dataset accuracy gate
+        run: make golden-evaluate
+
+  deploy:
+    name: Deploy (dev)
+    needs: [build, test]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: lambda-packages
+          path: dist
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Update Lambda code with the AWS CLI
+        run: |
+          set -euo pipefail
+          declare -A FN=(
+            [ParseFunction]=rs-dev-parse [JdParseFunction]=rs-dev-jd-parse [ScoreFunction]=rs-dev-score
+            [DlqConsumerFunction]=rs-dev-dlq-consumer [ApiJobsFunction]=rs-dev-api-jobs
+            [ApiCandidatesFunction]=rs-dev-api-candidates [ApiDecisionFunction]=rs-dev-api-decision
+            [ApiExportFunction]=rs-dev-api-export [ApiFailedFunction]=rs-dev-api-failed
+          )
+          for zip in dist/*.zip; do
+            logical="$(basename "$zip" .zip)"; fn="${FN[$logical]}"
+            echo "::group::$fn"
+            aws lambda update-function-code --function-name "$fn" --zip-file "fileb://$zip" \
+              --publish --query '[FunctionName,Version,CodeSha256]' --output text
+            aws lambda wait function-updated-v2 --function-name "$fn"
+            echo "::endgroup::"
+          done
+      - name: API health check
+        run: |
+          set -euo pipefail
+          # Anonymous calls must reach API Gateway and be rejected by the Cognito authorizer.
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$API_URL/jobs")"
+          echo "GET /jobs (anonymous) -> $code"; [[ "$code" == "401" ]]
+          status="$(aws lambda get-function-configuration --function-name rs-dev-api-jobs --query LastUpdateStatus --output text)"
+          echo "rs-dev-api-jobs LastUpdateStatus=$status"; [[ "$status" == "Successful" ]]
+      - name: Summary
+        run: |
+          echo "### Deployed to dev (us-east-1)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Commit \`${GITHUB_SHA::7}\` — $(ls dist/*.zip | wc -l) Lambda functions updated." >> "$GITHUB_STEP_SUMMARY"
