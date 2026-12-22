@@ -157,6 +157,16 @@ def _record(record, failed_table, candidates_table):
             raise
 
 
+# Sprint: X-Ray subsegments for boto3 calls (aws_xray_sdk ships in the Powertools layer).
+if __import__("os").environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+    try:
+        from aws_xray_sdk.core import patch as _xray_patch
+
+        _xray_patch(("boto3", "botocore"))
+    except ImportError:  # layer absent (local runs, unit tests)
+        pass
+
+
 def lambda_handler(event, context):
     records = event.get("Records", []) if isinstance(event, dict) else []
     if not isinstance(records, list):

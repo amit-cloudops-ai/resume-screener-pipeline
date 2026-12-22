@@ -1,5 +1,7 @@
 # AI Resume Screener & Talent Acquisition Pipeline
 
+[![CI/CD](https://github.com/amit-cloudops-ai/resume-screener-pipeline/actions/workflows/ci-cd.yml/badge.svg?branch=main)](https://github.com/amit-cloudops-ai/resume-screener-pipeline/actions/workflows/ci-cd.yml) [![CI](https://github.com/amit-cloudops-ai/resume-screener-pipeline/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/amit-cloudops-ai/resume-screener-pipeline/actions/workflows/ci.yml)
+
 An AWS-based, event-driven resume screening application. Recruiters create a job, submit a job description, upload resumes, and review extracted candidate profiles and explainable match scores.
 
 <p align="center">
@@ -157,3 +159,7 @@ This was developed as a collaborative team project during the F13 Technologies A
 ## Project status
 
 **Suitable for an interim mentor demonstration and repository review.** The deployed dev application demonstrates recruiter access, JD parsing, DOCX resume processing and candidate scoring. PDF/OCR processing is blocked by the recorded Textract service-access error; complete live E2E acceptance and production readiness remain open.
+
+## Production hardening sprint
+
+Hardened for production in the [production-hardening sprint](https://github.com/amit-cloudops-ai/production-hardening-sprint): X-Ray tracing on every Lambda, least-privilege IAM (before/after in [`docs/iam/resume.md`](https://github.com/amit-cloudops-ai/production-hardening-sprint/blob/main/docs/iam/resume.md)), alarms on error rate > 5 % and P95 > 3 s feeding SNS email, a unified CloudWatch dashboard, a cost optimisation and an Artillery load test. Runbook: [`docs/runbooks/resume.md`](https://github.com/amit-cloudops-ai/production-hardening-sprint/blob/main/docs/runbooks/resume.md).
