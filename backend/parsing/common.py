@@ -102,6 +102,28 @@ def _docx_text(data: bytes) -> str:
     return result
 
 
+# Sprint cost optimisation: Textract is ~95 % of this project's cost at scale. Digital (text-layer)
+# PDFs are read locally first; Textract is only called for scanned / image-only PDFs.
+NATIVE_PDF_MIN_CHARS = 200
+
+
+def _native_pdf_text(data: bytes) -> str:
+    """Text layer of a digital PDF, or "" when there is no usable text (scanned, encrypted, corrupt)."""
+    try:
+        from pypdf import PdfReader
+    except ImportError:  # pragma: no cover - pypdf is packaged with the parsing functions
+        return ""
+    try:
+        reader = PdfReader(BytesIO(data))
+        if reader.is_encrypted:
+            return ""
+        pages = [page.extract_text() or "" for page in reader.pages[:20]]
+    except Exception:
+        return ""
+    text = "\n".join(line.strip() for page in pages for line in page.splitlines() if line.strip())
+    return text if len(re.sub(r"\s", "", text)) >= NATIVE_PDF_MIN_CHARS else ""
+
+
 def _pdf_text(bucket: str, key: str, textract, job_id: str, context=None) -> str:
     # ClientRequestToken makes retries idempotent: the same object returns the same Textract JobId.
     token = hashlib.sha256(f"{job_id}/{key}".encode("utf-8")).hexdigest()
@@ -160,12 +182,15 @@ def extract_document_text(bucket: str, key: str, s3, textract, job_id: str, cont
         raise TransientProcessingError("Could not inspect uploaded object") from exc
     if size > MAX_UPLOAD_BYTES:
         raise PermanentDocumentError("UNSUPPORTED_TYPE", "Uploaded file exceeds 5 MiB")
-    if extension == ".pdf":
-        return _pdf_text(bucket, key, textract, job_id, context)
     try:
         data = s3.get_object(Bucket=bucket, Key=key)["Body"].read()
     except Exception as exc:
         raise TransientProcessingError("Could not download uploaded object") from exc
+    if extension == ".pdf":
+        native = _native_pdf_text(data)
+        if native:
+            return native
+        return _pdf_text(bucket, key, textract, job_id, context)
     if extension == ".docx":
         return _docx_text(data)
     try:
